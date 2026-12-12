@@ -1,7 +1,3 @@
-‹§
-# GitHub è¯­è¨€è¯†åˆ«ï¼š.jsh è¢« Linguist å½’ä¸º Java çš„æ‰©å±•åï¼Œå…ˆæŽ’é™¤å‡ºè¯­è¨€ç»Ÿè®¡
-# å°†æ¥ Linguist æ”¶å½•ã€ŒåŸºçŸ³ã€åŽåˆ æŽ‰è¿™ä¸€è¡Œå³å¯æ¢å¤
-
 # GitHub 语言识别（Linguist）：.jsh 被归为 Java 的扩展名，先排除出语言统计
 # 将来 Linguist 收录「基石」后删掉下面这一行即可恢复
 *.jsh linguist-detectable=false
