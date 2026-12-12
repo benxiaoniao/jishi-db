@@ -1,0 +1,4 @@
+��
+# GitHub 语言识别：.jsh 被 Linguist 归为 Java 的扩展名，先排除出语言统计
+# 将来 Linguist 收录「基石」后删掉这一行即可恢复
+*.jsh linguist-detectable=false
