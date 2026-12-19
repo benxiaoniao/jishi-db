@@ -42,7 +42,7 @@
   （批量插入 2 万 0.335→0.228s，修改 2 千 0.024→0.018s，重开 0.196→0.156s）/
   SQL RIGHT [OUTER] JOIN 与 CROSS JOIN（增强项）
 - 仓库：https://github.com/benxiaoniao/jishi-db （公开，MIT-0，账号 benxiaoniao）
-- 最新 Release：v0.7.2（2026-12-19 发，配合语言 0.4.0）；主分支 `master`
+- 最新 Release：v0.7.3（2026-12-19 发，配合语言 0.4.0）；主分支 `master`
 - **用户本人就是基石语言的作者**：语言缺陷不是不可变的外部约束——实测发现的新问题
   整理进 `语言问题清单.md`（附最小复现）交给用户，语言侧修好后引擎跟进切换。
   语言卡（标准库签名）在 `<jishi安装目录>/share/ai-card.md`，写代码前先查它。
