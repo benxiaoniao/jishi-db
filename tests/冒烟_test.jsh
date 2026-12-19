@@ -405,7 +405,7 @@
 检查("JOIN ON 附加条件", 数据库.执行查询(库J, "SELECT 客.名, 单.额 FROM 客 JOIN 单 ON 客.id = 单.客id AND 单.额 > 90 ORDER BY 单.额"),
       [{"客.名": "甲", "单.额": 100}, {"客.名": "甲", "单.额": 250}])
 检查抛错("JOIN 同表两次", 函数()：数据库.执行查询(库J, "SELECT 客.名 FROM 客 JOIN 客 ON 客.id = 单.客id"),
-          "运行期错误", "数据库操作失败：表「客」在 JOIN 里出现了两次（本子集不支持别名）")
+          "运行期错误", "数据库操作失败：表「客」在 JOIN 里出现了两次（同一张表要看两次请用不同别名）")
 检查抛错("JOIN 坏列", 函数()：数据库.执行查询(库J, "SELECT 客.名 FROM 客 JOIN 单 ON 客.id = 单.不存在"),
           "运行期错误", "数据库操作失败：no such column: 单.不存在")
 检查抛错("JOIN 裸 id 歧义", 函数()：数据库.执行查询(库J, "SELECT id FROM 客 JOIN 单 ON 客.id = 单.客id"),
@@ -773,6 +773,75 @@
 检查("重开重放 空值", 数据库.查询(库P2, "p", {"id": 1})[0]["数"], 1)
 检查("重开重放 修改", 数据库.查询(库P2, "p", {"id": 2})[0]["位"], "乙")
 数据库.关闭(库P2)
+
+# ---- 0.7.4：表别名 / 表.* / 自连接 ----
+令 库A = 数据库.打开(路径.连接(目录, "t074a.db"))
+数据库.建表(库A, "人", ["名", "城"])
+数据库.建表(库A, "单", ["人id", "额"])
+数据库.批量插入(库A, "人", [{"名": "甲", "城": "北京"}, {"名": "乙", "城": "上海"}])
+数据库.批量插入(库A, "单", [{"人id": 1, "额": 10}, {"人id": 2, "额": 20}])
+检查("别名 单表", [r["名"] 遍历 r 在 数据库.执行查询(库A, "SELECT p.名 FROM 人 AS p WHERE p.城 = '北京'")], ["甲"])
+检查("别名 单表 无AS", [r["名"] 遍历 r 在 数据库.执行查询(库A, "SELECT p.名 FROM 人 p ORDER BY p.名")], ["乙", "甲"])
+检查("表名限定 单表", [r["名"] 遍历 r 在 数据库.执行查询(库A, "SELECT 人.名 FROM 人 WHERE 人.城 = '上海'")], ["乙"])
+检查("别名 多表", 数据库.执行查询(库A, "SELECT p.名, d.额 FROM 人 p JOIN 单 d ON p.id = d.人id ORDER BY d.额"),
+      [{"p.名": "甲", "d.额": 10}, {"p.名": "乙", "d.额": 20}])
+检查("别名 自连接", 长度(数据库.执行查询(库A, "SELECT a.名, b.名 FROM 人 a JOIN 人 b ON a.城 = b.城")), 2)
+检查("表星 单表", 数据库.执行查询(库A, "SELECT 人.* FROM 人 WHERE id = 1")[0].键(), ["id", "名", "城"])
+检查("别名星 JOIN", 数据库.执行查询(库A, "SELECT d.* FROM 人 p JOIN 单 d ON p.id = d.人id WHERE d.人id = 1")[0].键(),
+      ["d.id", "d.人id", "d.额"])
+检查("星 混合列 顺序",
+      数据库.执行查询(库A, "SELECT d.*, p.名 FROM 人 p JOIN 单 d ON p.id = d.人id WHERE d.人id = 1")[0].键(),
+      ["d.id", "d.人id", "d.额", "p.名"])
+检查抛错("别名 不存在", 函数()：数据库.执行查询(库A, "SELECT z.名 FROM 人 p"),
+          "运行期错误", "数据库操作失败：no such table: z")
+检查抛错("别名 同表同别名", 函数()：数据库.执行查询(库A, "SELECT p.名 FROM 人 p JOIN 人 p ON p.id = p.id"),
+          "运行期错误", "数据库操作失败：表「p」在 JOIN 里出现了两次（同一张表要看两次请用不同别名）")
+数据库.关闭(库A)
+
+# ---- 0.7.4：BETWEEN / NOT BETWEEN / 聚合 DISTINCT ----
+令 库B = 数据库.打开(路径.连接(目录, "t074b.db"))
+数据库.建表(库B, "数", ["值"])
+数据库.批量插入(库B, "数", [{"值": 1}, {"值": 3}, {"值": 5}, {"值": 空}, {"值": 3}])
+数据库.建索引(库B, "数", ["值"])
+检查("BETWEEN", [r["值"] 遍历 r 在 数据库.执行查询(库B, "SELECT 值 FROM 数 WHERE 值 BETWEEN 2 AND 4 ORDER BY 值")],
+      [3, 3])
+检查("NOT BETWEEN", [r["值"] 遍历 r 在 数据库.执行查询(库B, "SELECT 值 FROM 数 WHERE 值 NOT BETWEEN 2 AND 4 ORDER BY 值")],
+      [1, 5])
+检查("BETWEEN 走索引", 数据库.执行查询(库B, "EXPLAIN SELECT 值 FROM 数 WHERE 值 BETWEEN 2 AND 4")[0]["访问"], "索引候选")
+检查("COUNT DISTINCT", 数据库.执行查询(库B, "SELECT COUNT(DISTINCT 值) FROM 数")[0]["COUNT(DISTINCT 值)"], 3)
+检查("SUM DISTINCT", 数据库.执行查询(库B, "SELECT SUM(DISTINCT 值) FROM 数")[0]["SUM(DISTINCT 值)"], 9)
+检查("聚合 DISTINCT 别名", 数据库.执行查询(库B, "SELECT COUNT(DISTINCT 值) AS 个 FROM 数")[0]["个"], 3)
+检查("HAVING COUNT DISTINCT",
+      [r["值"] 遍历 r 在 数据库.执行查询(库B, "SELECT 值, COUNT(DISTINCT 值) AS n FROM 数 GROUP BY 值 HAVING COUNT(DISTINCT 值) >= 1 ORDER BY 值")],
+      [1, 3, 5])
+检查抛错("COUNT DISTINCT 星", 函数()：数据库.执行查询(库B, "SELECT COUNT(DISTINCT *) FROM 数"),
+          "运行期错误", "数据库操作失败：SQL 语法错：聚合函数里 DISTINCT 后面要给一个列名")
+数据库.关闭(库B)
+
+# ---- 0.7.4：有序表直取（范围 + 同列排序 + LIMIT，结果必须与全量排序一致）----
+令 库C = 数据库.打开(路径.连接(目录, "t074c.db"))
+数据库.建表(库C, "账", ["额"])
+令 批C = []
+遍历 i 在 范围(400)：
+    批C.追加({"额": (i * 37) % 100})
+数据库.批量插入(库C, "账", 批C)
+数据库.建索引(库C, "账", ["额"])
+令 全C = 数据库.查询(库C, "账", {"额": {">": 20, "<": 60}}, "额")
+检查("直取 API 一致", 数据库.查询(库C, "账", {"额": {">": 20, "<": 60}}, "额", 假, 6), 全C[0:6])
+令 全C倒 = 数据库.查询(库C, "账", {"额": {">": 20, "<": 60}}, "额", 真)
+检查("直取 API 倒序一致", 数据库.查询(库C, "账", {"额": {">": 20, "<": 60}}, "额", 真, 6), 全C倒[0:6])
+检查("直取 API 无条件一致", 数据库.查询(库C, "账", 空, "额", 假, 7), 数据库.查询(库C, "账", 空, "额")[0:7])
+令 全CS = 数据库.执行查询(库C, "SELECT id FROM 账 WHERE 额 BETWEEN 20 AND 60 ORDER BY 额")
+检查("直取 SQL 一致", 数据库.执行查询(库C, "SELECT id FROM 账 WHERE 额 BETWEEN 20 AND 60 ORDER BY 额 LIMIT 5"),
+      全CS[0:5])
+令 全CS倒 = 数据库.执行查询(库C, "SELECT id FROM 账 WHERE 额 BETWEEN 20 AND 60 ORDER BY 额 DESC")
+检查("直取 SQL 降序一致",
+      数据库.执行查询(库C, "SELECT id FROM 账 WHERE 额 BETWEEN 20 AND 60 ORDER BY 额 DESC LIMIT 5"),
+      全CS倒[0:5])
+检查("直取 SQL OFFSET 一致",
+      数据库.执行查询(库C, "SELECT id FROM 账 WHERE 额 BETWEEN 20 AND 60 ORDER BY 额 LIMIT 3 OFFSET 2"),
+      全CS[2:5])
+数据库.关闭(库C)
 
 # ---- 迁移（P4） ----
 令 迁目 = 路径.连接(目录, "迁移样")

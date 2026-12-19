@@ -1,7 +1,7 @@
 {
   "名字": "基石数据库",
-  "版本": "0.7.3",
-  "描述": "纯基石语言实现的数据库引擎，完全兼容内置 数据库 模块（0.4.0 起内置即本项目 0.7.0）；SQL 聚合/HAVING/JOIN（含 RIGHT/CROSS）/DISTINCT/EXPLAIN/CASE/UNION/CREATE INDEX、WHERE/LIKE/IN 走索引、条件预编译、右表下推、查询早停、排序 TOP-N、JIT 整数列快路、有序表增量维护、惰性索引重建、陈旧锁回收超出内置",
+  "版本": "0.7.4",
+  "描述": "纯基石语言实现的数据库引擎，完全兼容内置 数据库 模块（0.4.0 起内置即本项目 0.7.0）；SQL 聚合/HAVING/JOIN（含 RIGHT/CROSS/表别名/表.*）/DISTINCT（含聚合 DISTINCT）/BETWEEN/EXPLAIN/CASE/UNION/CREATE INDEX、WHERE/LIKE/IN 走索引、条件预编译、右表下推、查询早停、排序 TOP-N、有序表直取、JIT 整数列快路、有序表增量维护、惰性索引重建、陈旧锁回收超出内置",
   "基石版本": ">=0.3.7",
   "依赖": {}
 }
