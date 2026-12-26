@@ -4,11 +4,11 @@
 对外 API 与内置模块**同名、同参、同报错**——换一行导入即可切换：
 
 ```jishi
-导入 基石数据库 从 本地包 为 数据库     # 本引擎（0.7.5）
+导入 基石数据库 从 本地包 为 数据库     # 本引擎（0.7.6）
 # 导入 数据库                          # 内置模块（0.4.0 起 = 本项目 0.7.0 的内置版）
 ```
 
-当前版本 **0.7.5**，建议基石语言 **0.4.1**（最低 **0.4.1**：降序原生排序、
+当前版本 **0.7.6**，建议基石语言 **0.4.1**（最低 **0.4.1**：降序原生排序、
 JIT 浮点/下标扫描都是 0.4.1 落地的；`包.json` 已声明 `基石版本: ">=0.4.1"`）。
 0.4.1 的安装位置改为 `C:\Program Files\基石\bin\jishi.exe`（旧版在 `%LOCALAPPDATA%\Programs\jishi\bin\`）。
 0.3.5 的 `排序按比较`/`内建.打开`、0.3.6 的列表字典序比较（多键元组排序快路）
@@ -104,7 +104,15 @@ EXPLAIN SELECT …                 -- 0.7.0：只报计划，不执行
 - **非相关子查询**（0.7.5，增强）：`WHERE 列 IN (SELECT …)` / `NOT IN`、
   `[NOT] EXISTS (SELECT …)`、标量 `(SELECT …)`（0. 行给空、多行取首行、多列报
   `sub-select returns N columns - expected 1`）；执行前先跑子查询换成字面量，
-  后续索引/谓词快路照常生效。**相关子查询不支持**（写外层列会报 `no such column`）
+  后续索引/谓词快路照常生效
+- **相关子查询**（0.7.6，增强）：`WHERE` 里引用外层列的 `[NOT] EXISTS` / `IN` / 标量
+  （单表外层、一层相关）；逐行把外层列绑成字面量再执行，语义按 SQLite；
+  `[NOT] EXISTS (… 内.列 = 外.列 …)` 这种最常见形态走**半连接快路**（内表只扫一遍
+  收集合；1 万×1 万从 327s 降到 0.054s）。HAVING / 输出列 / JOIN 里的相关写法不支持
+- **行按需物化**（0.7.6）：快照格式 2 = 元数据行 + 每张表一段 JSON；打开只解析元数据，
+  第一次访问某张表才解析它的行段（含字节列解码）。11 万行紧凑快照重开
+  **0.128s→0.054s**；首次查询该表再付物化成本（约 0.11s/11 万行）。旧格式（v1）照常能读，
+  但**旧版本引擎读不了 v2 快照**（同版本互用）
 - **ALTER 补全 + 保存点**（0.7.5，增强）：`RENAME TO` / `RENAME [COLUMN] 旧 TO 新` /
   `DROP [COLUMN]`（索引涉及的列拒删：`cannot drop column "x": indexed`）；
   `SAVEPOINT` / `RELEASE` / `ROLLBACK TO` 语义按 SQLite（事务外 SAVEPOINT 隐式开事务，
@@ -187,6 +195,9 @@ EXPLAIN SELECT …                 -- 0.7.0：只报计划，不执行
 - 锁文件 `<库路径>.lock` 防多进程同时写。0.6.0 起锁里记 **PID + 主机名**：
   同机且进程已不在 → 陈旧锁自动回收；属主活着仍拒绝；跨机/坏锁保守拒绝；
   清锁只删自己的（对齐内置 0.3.7 W13）
+- 快照格式 2（0.7.6）：首行 `#基石数据库 快照 格式=1 v2`，第二行元数据（表/字段/索引/
+  行数/每表行段长度），后面每张表一段 JSON 数组 —— 打开只读元数据，行按需物化；
+  格式 1 的旧快照仍能读
 - 字节值以 `{"$字节": "<base64>"}` 存盘（JSON 没有二进制）
 
 ## 性能对比（远期标杆）
@@ -209,12 +220,15 @@ cd /d "%TEMP%\jsdb_rusqlite_bench" && cargo add rusqlite --features bundled && c
 （Rust 工具链是 GNU 目标时需要 C 编译器，如 w64devkit；MSVC 目标需要 VS Build Tools。）
 sqlite3(C) 腿免编译，直接用（CPython 自带 SQLite 3.50.4）。
 
-2026-12-26 复跑（0.7.5 / 语言 0.4.1，2.25 万行）：与内置 0.7.0 相比——
-**无索引范围 0.032s（0.0x，P32 数值条件扫描）**、**SQL_SUM 0.019s（0.2x，P31 浮点 JIT）**、
-**排序取前 5 0.026s（0.5x，P30 降序原生）**、**重开 0.104s（0.3x，P25+P28+P33）**、
-**关闭 0.021s（0.1x）**、批量插入 0.249s（0.7x）、索引等值 1.0x、SQL_COUNT 0.8x、
-修改 2 千 0.8x、汇总 1.0x、事务 1.1x、逐行插入 1.0x。
-与 SQLite 的差距 1.3～145 倍（无索引范围已到 **1.3x**、重开 **9.4x**），逐项目标见 `功能路线图.md`。
+2026-12-26 复跑（0.7.6 / 语言 0.4.1，2.25 万行）：与内置 0.7.0 相比——
+**无索引范围 0.027s（0.0x，P32 数值条件扫描）**、**SQL_SUM 0.019s（0.2x，P31 浮点 JIT）**、
+**排序取前 5 0.027s（0.6x，P30 降序原生）**、**重开 0.093s（0.3x，P25+P28+P33）**、
+**关闭 0.019s（0.1x）**、批量插入 0.236s（0.7x）、索引等值 1.1x、SQL_COUNT 0.9x、
+修改 2 千 0.9x、汇总 1.0x、事务 1.1x、逐行插入 1.0x。
+与 SQLite 的差距 1.1～150 倍（无索引范围已到 **1.1x**），逐项目标见 `功能路线图.md`。
+
+0.7.6 新能力实测（探针）：**行按需物化** 11 万行紧凑快照重开 **0.128→0.054s**
+（首次访问该表再付 0.11s 物化）；**相关 EXISTS 半连接** 1 万×1 万 **327s→0.054s**。
 
 > **口径说明（0.7.5 收口）**：对比基准的「vs 内置」曾经查询/写路径系统性 1.3～1.6x。
 > 根因**不是包机制**，而是 `Val::Module` 用 `Box` —— 每次 `模块.函数()` 都要深拷贝整张
@@ -265,7 +279,7 @@ CSV 按 RFC 4180（引号包裹、内部引号双写、字段内换行）；空�
 
 ```
 jishi tools/自检.jsh          # 环境自检 19/19（换机器先跑这个，见 运行手册.md）
-jishi tests/冒烟_test.jsh    # 392/392（21 API + SQL 聚合/DISTINCT/HAVING/JOIN（含别名·表.*·RIGHT·CROSS）/BETWEEN/EXPLAIN/CASE/UNION/CREATE INDEX/标量函数/子查询/ALTER/SAVEPOINT/索引加速/早停/前N/直取/JIT 数值列 + 事务 + 排序快路 + 锁/持久层）
+jishi tests/冒烟_test.jsh    # 413/413（21 API + SQL 聚合/DISTINCT/HAVING/JOIN（含别名·表.*·RIGHT·CROSS）/BETWEEN/EXPLAIN/CASE/UNION/CREATE INDEX/标量函数/子查询（含相关）/ALTER/SAVEPOINT/索引加速/早停/前N/直取/JIT 数值列/行按需物化 + 事务 + 排序快路 + 锁/持久层）
 jishi tests/对拍_test.jsh    # 139/139（全部逐字一致，0 允许偏差）
 jishi tests/工具箱_test.jsh  # 29/29（CSV 编码/回环/备份恢复/迁移/数据库命令行，CLI 级）
 jishi tests/压力_test.jsh    # 10 万行压力测试（含改行日志重放的崩溃恢复校验）
@@ -286,12 +300,13 @@ SQL 聚合 `SUM/AVG/MIN/MAX` 与聚合 `DISTINCT`、SQL HAVING、SQL JOIN（INNE
 表别名 / `表.*` / 自连接）、SQL DISTINCT、BETWEEN、ORDER BY 聚合、EXPLAIN、
 SQL CREATE [UNIQUE] INDEX / DROP INDEX、SQL CASE WHEN、SQL UNION [ALL]、SQL WHERE 的 `>=`/`<=`、
 **SQL 标量函数**（COALESCE/IFNULL/NULLIF/LENGTH/UPPER/LOWER/ABS/ROUND/SUBSTR/REPLACE/TRIM）、
-**非相关子查询**（IN/EXISTS/标量）、**ALTER RENAME TO / RENAME COLUMN / DROP COLUMN**、
+**非相关子查询**（IN/EXISTS/标量）、**相关子查询**（WHERE，含半连接快路）、
+**ALTER RENAME TO / RENAME COLUMN / DROP COLUMN**、
 **SQL BEGIN/COMMIT/ROLLBACK 与 SAVEPOINT**、
 WHERE 索引加速（等值/范围/IN/LIKE 前缀）、SQL 谓词编译、JOIN 右表下推、复合索引等值前缀、
 查询早停与 COUNT 快路、排序 TOP-N、有序表直取、**降序原生排序**、
 范围有序表增量维护、**JIT 数值列（整数/浮点）聚合与条件扫描**、
-惰性索引重建、日志重放快路、`打开` 的 `{"关闭紧凑": 真}`（默认已不紧凑）/
+惰性索引重建、日志重放快路、**行按需物化（快照格式 2）**、`打开` 的 `{"关闭紧凑": 真}`（默认已不紧凑）/
 `{"日志缓冲": N}` 选项、W13 陈旧锁回收、孤儿日志清理。
 
 > `汇总` 的组键与内置 0.3.6+ 当前行为一致：整数组键就是**整数**（`按3[3]`，
