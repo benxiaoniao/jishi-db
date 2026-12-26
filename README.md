@@ -4,11 +4,11 @@
 对外 API 与内置模块**同名、同参、同报错**——换一行导入即可切换：
 
 ```jishi
-导入 基石数据库 从 本地包 为 数据库     # 本引擎（0.7.6）
+导入 基石数据库 从 本地包 为 数据库     # 本引擎（0.7.7）
 # 导入 数据库                          # 内置模块（0.4.0 起 = 本项目 0.7.0 的内置版）
 ```
 
-当前版本 **0.7.6**，建议基石语言 **0.4.1**（最低 **0.4.1**：降序原生排序、
+当前版本 **0.7.7**，建议基石语言 **0.4.1**（最低 **0.4.1**：降序原生排序、
 JIT 浮点/下标扫描都是 0.4.1 落地的；`包.json` 已声明 `基石版本: ">=0.4.1"`）。
 0.4.1 的安装位置改为 `C:\Program Files\基石\bin\jishi.exe`（旧版在 `%LOCALAPPDATA%\Programs\jishi\bin\`）。
 0.3.5 的 `排序按比较`/`内建.打开`、0.3.6 的列表字典序比较（多键元组排序快路）
@@ -65,14 +65,15 @@ JIT 浮点/下标扫描都是 0.4.1 落地的；`包.json` 已声明 `基石版�
 ## SQL 子集（v1）
 
 ```
-SELECT [DISTINCT] {* | 表.* | 别名.* | 列 [AS 别名], …} FROM 表 [[AS] 别名]
-       [[INNER] JOIN | LEFT [OUTER] JOIN | RIGHT [OUTER] JOIN 表 [[AS] 别名] ON 表达式
-        | CROSS JOIN 表 [[AS] 别名]]…                     -- 别名/表.* 0.7.4
+SELECT [DISTINCT] {* | 表.* | 别名.* | 列 [AS 别名], …}
+       FROM ({表 [[AS] 别名]} | {(SELECT …) [[AS] 别名]})        -- 派生表 0.7.7
+       [[INNER] JOIN | LEFT [OUTER] JOIN | RIGHT [OUTER] JOIN ({表 | (SELECT …)} [[AS] 别名]) ON 表达式
+        | CROSS JOIN ({表 | (SELECT …)} [[AS] 别名])]…            -- 别名/表.* 0.7.4，JOIN 派生表 0.7.7
        [WHERE 表达式] [GROUP BY 列] [HAVING 表达式]
        [ORDER BY {列 | COUNT(*)/SUM(列)…} [ASC|DESC], …] [LIMIT n]
 INSERT INTO 表 [(列,…)] VALUES (…,…) [, (…,…)…]
-UPDATE 表 SET 列 = 表达式 [,…] [WHERE …]
-DELETE FROM 表 [WHERE …]
+UPDATE 表 SET 列 = 表达式 [,…] [FROM 来源] [WHERE …]    -- FROM 来源 0.7.7 增强
+DELETE FROM 表 [USING 来源] [WHERE …]                   -- USING 来源 0.7.7 增强
 CREATE TABLE 表 (列 [,…])        DROP TABLE 表 [IF EXISTS]
 ALTER TABLE 表 ADD [COLUMN] 列   -- 旧行补空；返回 1
 ALTER TABLE 表 RENAME TO 新表名                              -- 0.7.5 增强
@@ -91,6 +92,14 @@ EXPLAIN SELECT …                 -- 0.7.0：只报计划，不执行
 - **表别名 / `表.*` / 自连接**（0.7.4，增强）：`FROM 表 [AS] 别名`、`JOIN 表 [AS] 别名`；
   `别名.列`、`别名.*`（按该表列序展开，可与普通列混写）；同一张表用不同别名可自连接
   （同别名仍报错）。单表也接受 `表名.列` / `别名.列`（输出列名仍取裸列名）
+- **FROM 子查询 / 派生表**（0.7.7，增强）：`FROM (SELECT …) [[AS] 别名]`，JOIN 右侧也可；
+  列名 = 子查询输出键（`AS` 别名生效），省略别名时用裸列名。执行期先跑子查询物化成内存行，
+  再参与连接/过滤/分组/排序；派生表没有索引（EXPLAIN 报「派生表」步），也不吃单表快路；
+  输出键与 JOIN 一样按「别名.列」限定（`SELECT *` 得 `d.名`，裸列 `SELECT 名` 的键仍是 `名`）
+- **UPDATE … FROM / DELETE … USING**（0.7.7，增强）：`UPDATE 表 SET … FROM 来源 [WHERE …]`
+  （SQLite 3.33 同款）与 `DELETE FROM 表 USING 来源 [WHERE …]`（Postgres 同款，命中即删）；
+  来源可带 JOIN 链与派生表；WHERE 里「目标.列 = 来源.列」的等值条件自动走哈希连接，
+  命中多个来源行时目标行只改一次（取第一个组合，与 SQLite 相同）
 - **CASE WHEN**（0.7.2，增强）：搜索形式 `CASE WHEN 条件 THEN 值 [WHEN …] [ELSE 值] END`，
   可用在 SELECT 输出列（建议带 `AS 别名`，不带时列名叫 `CASE`）、WHERE、HAVING、
   UPDATE SET、INSERT VALUES；无 ELSE 且全不命中给 `空`。不能与 GROUP BY / 聚合混用
@@ -279,7 +288,7 @@ CSV 按 RFC 4180（引号包裹、内部引号双写、字段内换行）；空�
 
 ```
 jishi tools/自检.jsh          # 环境自检 19/19（换机器先跑这个，见 运行手册.md）
-jishi tests/冒烟_test.jsh    # 413/413（21 API + SQL 聚合/DISTINCT/HAVING/JOIN（含别名·表.*·RIGHT·CROSS）/BETWEEN/EXPLAIN/CASE/UNION/CREATE INDEX/标量函数/子查询（含相关）/ALTER/SAVEPOINT/索引加速/早停/前N/直取/JIT 数值列/行按需物化 + 事务 + 排序快路 + 锁/持久层）
+jishi tests/冒烟_test.jsh    # 445/445（21 API + SQL 聚合/DISTINCT/HAVING/JOIN（含别名·表.*·RIGHT·CROSS）/FROM 派生表/BETWEEN/EXPLAIN/CASE/UNION/CREATE INDEX/标量函数/子查询（含相关）/UPDATE·DELETE 带来源/ALTER/SAVEPOINT/索引加速/早停/前N/直取/JIT 数值列/行按需物化 + 事务 + 排序快路 + 锁/持久层）
 jishi tests/对拍_test.jsh    # 139/139（全部逐字一致，0 允许偏差）
 jishi tests/工具箱_test.jsh  # 29/29（CSV 编码/回环/备份恢复/迁移/数据库命令行，CLI 级）
 jishi tests/压力_test.jsh    # 10 万行压力测试（含改行日志重放的崩溃恢复校验）
@@ -301,6 +310,7 @@ SQL 聚合 `SUM/AVG/MIN/MAX` 与聚合 `DISTINCT`、SQL HAVING、SQL JOIN（INNE
 SQL CREATE [UNIQUE] INDEX / DROP INDEX、SQL CASE WHEN、SQL UNION [ALL]、SQL WHERE 的 `>=`/`<=`、
 **SQL 标量函数**（COALESCE/IFNULL/NULLIF/LENGTH/UPPER/LOWER/ABS/ROUND/SUBSTR/REPLACE/TRIM）、
 **非相关子查询**（IN/EXISTS/标量）、**相关子查询**（WHERE，含半连接快路）、
+**FROM 子查询 / 派生表**、**UPDATE … FROM / DELETE … USING**、
 **ALTER RENAME TO / RENAME COLUMN / DROP COLUMN**、
 **SQL BEGIN/COMMIT/ROLLBACK 与 SAVEPOINT**、
 WHERE 索引加速（等值/范围/IN/LIKE 前缀）、SQL 谓词编译、JOIN 右表下推、复合索引等值前缀、

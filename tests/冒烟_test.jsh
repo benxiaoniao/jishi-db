@@ -1148,6 +1148,82 @@
 检查("行按需物化 事务回滚", 数据库.条数(库L5, "甲表"), 501)
 数据库.关闭(库L5)
 
+# ---- 0.7.7：FROM 子查询（派生表）+ UPDATE … FROM / DELETE … USING（增强项）----
+令 库DB = 数据库.打开(":memory:")
+数据库.建表(库DB, "人", ["名", "额"])
+数据库.建表(库DB, "单", ["人id", "货", "价"])
+数据库.批量插入(库DB, "人", [{"名": "甲", "额": 10}, {"名": "乙", "额": 20}, {"名": "丙", "额": 30}])
+数据库.批量插入(库DB, "单", [{"人id": 1, "货": "笔", "价": 5},
+                              {"人id": 1, "货": "书", "价": 15},
+                              {"人id": 3, "货": "纸", "价": 100}])
+# 派生表：列名 = 子查询输出键；输出键与 JOIN 一样按「别名.列」限定
+检查("派生 全星键", 数据库.执行查询(库DB, "SELECT * FROM (SELECT 名, 额 FROM 人) d ORDER BY d.名")[0].键(),
+     ["d.名", "d.额"])
+检查("派生 全星值", [r["d.名"] 遍历 r 在 数据库.执行查询(库DB,
+      "SELECT * FROM (SELECT 名, 额 FROM 人) d ORDER BY d.名")], ["丙", "乙", "甲"])
+检查("派生 裸列输出键", 数据库.执行查询(库DB,
+      "SELECT 名 FROM (SELECT 名, 额 FROM 人) d WHERE d.额 = 10")[0], {"名": "甲"})
+检查("派生 无别名", 数据库.执行查询(库DB,
+      "SELECT * FROM (SELECT 名 FROM 人 WHERE 额 = 20)")[0], {"名": "乙"})
+检查("派生 聚合", 数据库.执行查询(库DB,
+      "SELECT COUNT(*) AS n, SUM(d.价) AS s FROM (SELECT 人id, 价 FROM 单) d")[0], {"n": 3, "s": 120})
+检查("派生 分组", [r["n"] 遍历 r 在 数据库.执行查询(库DB,
+      "SELECT d.人id, COUNT(*) AS n FROM (SELECT 人id FROM 单) d GROUP BY d.人id ORDER BY d.人id")], [2, 1])
+检查("派生 内层过滤空", 长度(数据库.执行查询(库DB, "SELECT * FROM (SELECT 名 FROM 人 WHERE 额 > 100) d")), 0)
+检查("派生 内层排序限行", [r["d.名"] 遍历 r 在 数据库.执行查询(库DB,
+      "SELECT * FROM (SELECT 名, 额 FROM 人 ORDER BY 额 DESC LIMIT 2) d")], ["丙", "乙"])
+检查("派生 嵌套", [r["a.名"] 遍历 r 在 数据库.执行查询(库DB,
+      "SELECT a.名 FROM (SELECT 名 FROM (SELECT 名, 额 FROM 人) x WHERE x.额 > 10) a ORDER BY a.名")],
+     ["丙", "乙"])
+检查("派生 JOIN 表", [r["d.名"] 遍历 r 在 数据库.执行查询(库DB,
+      "SELECT d.名, 单.货 FROM (SELECT id, 名 FROM 人) d JOIN 单 ON d.id = 单.人id ORDER BY 单.价")],
+     ["甲", "甲", "丙"])
+检查("表 JOIN 派生", [r["人.名"] 遍历 r 在 数据库.执行查询(库DB,
+      "SELECT 人.名, x.总 FROM 人 JOIN (SELECT 人id, SUM(价) AS 总 FROM 单 GROUP BY 人id) x ON 人.id = x.人id ORDER BY 人.名")],
+     ["丙", "甲"])
+检查("派生 LEFT JOIN", 长度(数据库.执行查询(库DB,
+      "SELECT 人.名, d.货 FROM 人 LEFT JOIN (SELECT 人id, 货 FROM 单) d ON 人.id = d.人id")), 4)
+检查("派生 参数", [r["d.名"] 遍历 r 在 数据库.执行查询(库DB,
+      "SELECT * FROM (SELECT 名 FROM 人 WHERE 额 > ?) d", [15])], ["乙", "丙"])
+检查("派生 空结果", 数据库.执行查询(库DB, "SELECT * FROM (SELECT 名 FROM 人 WHERE 额 > 999) d"), [])
+检查抛错("派生 坏列", 函数()：数据库.执行查询(库DB, "SELECT * FROM (SELECT 名 FROM 人) d WHERE d.不存在 = 1"),
+          "运行期错误", "数据库操作失败：no such column: d.不存在")
+检查("EXPLAIN 派生", 数据库.执行查询(库DB, "EXPLAIN SELECT * FROM (SELECT 名 FROM 人) d")[0]["步骤"], "派生表")
+
+# UPDATE … FROM（SQLite 3.33 同款语法）：命中的目标行只改一次，SET 可引用来源列
+检查("UPDATE FROM 行数", 数据库.执行(库DB,
+      "UPDATE 人 SET 额 = 额 + 单.价 FROM 单 WHERE 人.id = 单.人id AND 单.货 = '纸'"), 1)
+检查("UPDATE FROM 值", 数据库.查询(库DB, "人", {"id": 3})[0]["额"], 130)
+检查("UPDATE FROM 重复命中只改一次", 数据库.执行(库DB,
+      "UPDATE 人 SET 额 = 额 + 1 FROM 单 WHERE 人.id = 单.人id"), 2)
+检查("UPDATE FROM 重复命中后值", [r["额"] 遍历 r 在 数据库.查询(库DB, "人")], [11, 20, 131])
+检查("UPDATE FROM 派生来源", 数据库.执行(库DB,
+      "UPDATE 人 SET 额 = 额 + t.s FROM (SELECT 人id, SUM(价) AS s FROM 单 GROUP BY 人id) t WHERE 人.id = t.人id"), 2)
+检查("UPDATE FROM 派生后值", [r["额"] 遍历 r 在 数据库.查询(库DB, "人")], [31, 20, 231])
+检查("UPDATE FROM 无匹配不动", 数据库.执行(库DB,
+      "UPDATE 人 SET 额 = 0 FROM 单 WHERE 单.价 > 999 AND 人.id = 单.人id"), 0)
+检查("UPDATE FROM 无匹配保值", 数据库.查询(库DB, "人", {"id": 1})[0]["额"], 31)
+检查抛错("UPDATE FROM 坏列", 函数()：数据库.执行(库DB, "UPDATE 人 SET 额 = 1 FROM 单 WHERE 单.不存在 = 1"),
+          "运行期错误", "数据库操作失败：no such column: 单.不存在")
+
+# DELETE … USING（Postgres 同款语法）：命中即删（等价 EXISTS 半连接）
+检查("DELETE USING 条件", 数据库.执行(库DB,
+      "DELETE FROM 单 USING 人 WHERE 单.人id = 人.id AND 人.额 > 200"), 1)
+检查("DELETE USING 后条数", 数据库.条数(库DB, "单"), 2)
+检查("DELETE USING 派生", 数据库.执行(库DB,
+      "DELETE FROM 人 USING (SELECT 人id FROM 单) x WHERE 人.id = x.人id"), 1)
+检查("DELETE USING 派生后", [r["名"] 遍历 r 在 数据库.查询(库DB, "人")], ["乙", "丙"])
+检查("DELETE USING 无匹配", 数据库.执行(库DB,
+      "DELETE FROM 单 USING 人 WHERE 单.人id = 人.id AND 人.额 > 9999"), 0)
+检查抛错("DELETE USING 目标重名", 函数()：数据库.执行(库DB, "DELETE FROM 人 USING 人"),
+          "运行期错误", "数据库操作失败：表「人」在 JOIN 里出现了两次（同一张表要看两次请用不同别名）")
+# 事务里同样生效：回滚后不改
+数据库.执行(库DB, "BEGIN")
+数据库.执行(库DB, "DELETE FROM 人 USING 单 WHERE 人.id = 单.人id")
+数据库.执行(库DB, "ROLLBACK")
+检查("DELETE USING 事务回滚", 数据库.条数(库DB, "人"), 2)
+数据库.关闭(库DB)
+
 令 出目录 = 路径.临时目录("jsdb冒烟结果")
 json.写文件(路径.连接(出目录, "冒烟.json"), 结果们, 缩进 = 2)
 令 通过数 = 0
