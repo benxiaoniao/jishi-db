@@ -1276,6 +1276,68 @@
 检查("只读 共享后数据在", 数据库.条数(库RW, "账"), 2)
 数据库.关闭(库RW)
 
+# ---- 0.7.9：INSERT … SELECT / 派生表列重命名 / FROM 逗号多源（增强项）----
+令 库79 = 数据库.打开(":memory:")
+数据库.建表(库79, "人", ["名", "额"])
+数据库.建表(库79, "单", ["人id", "货", "价"])
+数据库.建表(库79, "档", ["名", "额"])
+数据库.建表(库79, "存", ["名", "额"])
+数据库.批量插入(库79, "人", [{"名": "甲", "额": 10}, {"名": "乙", "额": 20}, {"名": "丙", "额": 30}])
+数据库.批量插入(库79, "单", [{"人id": 1, "货": "笔", "价": 5},
+                              {"人id": 1, "货": "书", "价": 15},
+                              {"人id": 3, "货": "纸", "价": 100}])
+# INSERT … SELECT：输出列按位置对应列清单，整批一条日志（原子）
+检查("INSERT SELECT 行数", 数据库.执行(库79, "INSERT INTO 存 (名, 额) SELECT 名, 额 FROM 人 WHERE 额 > 10"), 2)
+检查("INSERT SELECT 内容", 数据库.查询(库79, "存"), [
+    {"id": 1, "名": "乙", "额": 20}, {"id": 2, "名": "丙", "额": 30}])
+检查("INSERT SELECT 列顺序", 数据库.执行(库79, "INSERT INTO 档 (额, 名) SELECT 额, 名 FROM 人 WHERE 额 = 10"), 1)
+检查("INSERT SELECT 列顺序查回", 数据库.查询(库79, "档")[0], {"id": 1, "名": "甲", "额": 10})
+检查("INSERT SELECT 0行", 数据库.执行(库79, "INSERT INTO 档 (名) SELECT 名 FROM 人 WHERE 额 > 999"), 0)
+检查("INSERT SELECT 聚合来源", 数据库.执行(库79, "INSERT INTO 档 (额) SELECT SUM(价) FROM 单"), 1)
+检查("INSERT SELECT 聚合补空", 数据库.查询(库79, "档", {"id": 2})[0], {"id": 2, "名": 空, "额": 120})
+检查("INSERT SELECT 参数", 数据库.执行(库79, "INSERT INTO 档 (名) SELECT 名 FROM 人 WHERE 额 > ?", [15]), 2)
+检查("INSERT SELECT JOIN 来源", 数据库.执行(库79,
+      "INSERT INTO 存 (名, 额) SELECT 人.名, 单.价 FROM 人 JOIN 单 ON 人.id = 单.人id WHERE 单.货 = '纸'"), 1)
+检查("INSERT SELECT 派生来源", 数据库.执行(库79,
+      "INSERT INTO 存 (名, 额) SELECT 人.名, d.总 FROM (SELECT 人id, SUM(价) AS 总 FROM 单 GROUP BY 人id) d JOIN 人 ON 人.id = d.人id"), 2)
+检查("INSERT SELECT 派生查回", 数据库.查询(库79, "存", {"名": "丙"}), [
+    {"id": 2, "名": "丙", "额": 30}, {"id": 3, "名": "丙", "额": 100}, {"id": 5, "名": "丙", "额": 100}])
+检查("INSERT SELECT 无列清单显式id", 数据库.执行(库79, "INSERT INTO 档 SELECT 100, '定', 7 FROM 人 WHERE id = 1"), 1)
+检查("INSERT SELECT 显式id 查回", 数据库.查询(库79, "档", {"id": 100})[0]["名"], "定")
+检查抛错("INSERT SELECT 列数不符", 函数()：数据库.执行(库79, "INSERT INTO 档 (名, 额) SELECT 名 FROM 人"),
+          "运行期错误", "数据库操作失败：SQL 语法错：表 档 有 2 列，SELECT 给了 1 列")
+数据库.执行(库79, "BEGIN")
+数据库.执行(库79, "INSERT INTO 档 (名) SELECT 名 FROM 人")
+数据库.执行(库79, "ROLLBACK")
+检查("INSERT SELECT 事务回滚", 数据库.条数(库79, "档"), 5)
+# 派生表列名列表 d(a, b)：按位置重命名输出列
+检查("派生列名 全星", 数据库.执行查询(库79,
+      "SELECT * FROM (SELECT 名, 额 FROM 人 WHERE 额 = 10) d(称呼, 金额)")[0], {"d.称呼": "甲", "d.金额": 10})
+检查("派生列名 裸列", 数据库.执行查询(库79,
+      "SELECT 称呼 FROM (SELECT 名, 额 FROM 人 WHERE 额 = 10) d(称呼, 金额)")[0], {"称呼": "甲"})
+检查("派生列名 JOIN 侧", [r["x.总"] 遍历 r 在 数据库.执行查询(库79,
+      "SELECT 人.名, x.总 FROM 人 JOIN (SELECT 人id, SUM(价) FROM 单 GROUP BY 人id) x(号, 总) ON 人.id = x.号 ORDER BY 人.名")],
+     [100, 20])
+检查抛错("派生列名 个数不符", 函数()：数据库.执行查询(库79, "SELECT * FROM (SELECT 名, 额 FROM 人) d(甲)"),
+          "运行期错误", "数据库操作失败：SQL 语法错：派生表「d」有 2 列，但列名列表给了 1 个")
+检查抛错("派生列名 重复", 函数()：数据库.执行查询(库79, "SELECT * FROM (SELECT 名, 额 FROM 人) d(甲, 甲)"),
+          "运行期错误", "数据库操作失败：派生表「d」的列名列表里有重复：甲")
+检查抛错("派生列名 只给派生表用", 函数()：数据库.执行查询(库79, "SELECT * FROM 人 t(甲)"),
+          "运行期错误", "数据库操作失败：SQL 语法错：列名列表只能跟在派生表（(SELECT …) 别名）后面")
+# FROM 逗号多源：等价 CROSS JOIN；WHERE 里的「左链.列 = 某源.列」自动搬进 ON 走哈希
+检查("逗号多源 两表", [r["人.名"] 遍历 r 在 数据库.执行查询(库79,
+      "SELECT 人.名, 单.货 FROM 人, 单 WHERE 人.id = 单.人id ORDER BY 单.价")], ["甲", "甲", "丙"])
+检查("逗号多源 EXPLAIN 哈希", 数据库.执行查询(库79,
+      "EXPLAIN SELECT 人.名 FROM 人, 单 WHERE 人.id = 单.人id")[1]["访问"], "哈希等值")
+检查("逗号多源 三源", 数据库.执行查询(库79,
+      "SELECT COUNT(*) AS n FROM 人, 单, 存 WHERE 人.id = 单.人id")[0]["n"], 15)
+检查("逗号多源 纯叉积", 数据库.执行查询(库79, "SELECT COUNT(*) AS n FROM 人, 单")[0]["n"], 9)
+检查("逗号多源 与JOIN混写", 长度(数据库.执行查询(库79,
+      "SELECT 人.名 FROM 人, 单 JOIN 存 ON 存.名 = 人.名 WHERE 人.id = 单.人id")), 5)
+检查抛错("逗号多源 裸id歧义", 函数()：数据库.执行查询(库79, "SELECT id FROM 人, 单 WHERE 人.id = 单.人id"),
+          "运行期错误", "数据库操作失败：ambiguous column name: id")
+数据库.关闭(库79)
+
 令 出目录 = 路径.临时目录("jsdb冒烟结果")
 json.写文件(路径.连接(出目录, "冒烟.json"), 结果们, 缩进 = 2)
 令 通过数 = 0

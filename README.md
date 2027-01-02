@@ -4,11 +4,11 @@
 对外 API 与内置模块**同名、同参、同报错**——换一行导入即可切换：
 
 ```jishi
-导入 基石数据库 从 本地包 为 数据库     # 本引擎（0.7.8）
+导入 基石数据库 从 本地包 为 数据库     # 本引擎（0.7.9）
 # 导入 数据库                          # 内置模块（0.4.2 起 = 本项目 0.7.8 的内置版）
 ```
 
-当前版本 **0.7.8**，建议基石语言 **0.4.2**（最低 **0.4.1**：降序原生排序、
+当前版本 **0.7.9**，建议基石语言 **0.4.2**（最低 **0.4.1**：降序原生排序、
 JIT 浮点/下标扫描都是 0.4.1 落地的；只读并发与 `能打开` 的基准在 0.4.2 的内置里，
 `包.json` 已声明 `基石版本: ">=0.4.1"`）。
 0.4.2 又装回 `%LOCALAPPDATA%\Programs\jishi\bin\jishi.exe`（0.4.1 曾装到
@@ -18,6 +18,7 @@ JIT 浮点/下标扫描都是 0.4.1 落地的；只读并发与 `能打开` 的�
 仍按惰性探测自动启用。
 
 > **兼容基线说明**：jishi 0.4.2 的内置 `数据库` 模块就是本项目 **0.7.8** 的内置版
+> （0.7.9 的三个 SQL 增强项内置没有，属「超出内置」的增强，靠冒烟断言）
 > （0.4.0 时是 0.7.0、0.4.1 时是 0.7.7）。所以「与内置对拍」= 与同一份引擎的上一版
 > 逐字回归：**145/145 逐字一致、0 允许偏差**（其中 6 项是 0.7.8 的只读/能打开，
 > 内置 0.4.2 也支持了）。真 SQLite（C 内核 3.50.4）作为远期性能标杆，
@@ -71,12 +72,12 @@ JIT 浮点/下标扫描都是 0.4.1 落地的；只读并发与 `能打开` 的�
 
 ```
 SELECT [DISTINCT] {* | 表.* | 别名.* | 列 [AS 别名], …}
-       FROM ({表 [[AS] 别名]} | {(SELECT …) [[AS] 别名]})        -- 派生表 0.7.7
-       [[INNER] JOIN | LEFT [OUTER] JOIN | RIGHT [OUTER] JOIN ({表 | (SELECT …)} [[AS] 别名]) ON 表达式
-        | CROSS JOIN ({表 | (SELECT …)} [[AS] 别名])]…            -- 别名/表.* 0.7.4，JOIN 派生表 0.7.7
+       FROM {表 | (SELECT …) [(列名,…)]} [[AS] 别名] [, …]        -- 派生表 0.7.7；列名列表/逗号多源 0.7.9
+       [[INNER] JOIN | LEFT [OUTER] JOIN | RIGHT [OUTER] JOIN 来源 ON 表达式
+        | CROSS JOIN 来源]…                                      -- 别名/表.* 0.7.4
        [WHERE 表达式] [GROUP BY 列] [HAVING 表达式]
        [ORDER BY {列 | COUNT(*)/SUM(列)…} [ASC|DESC], …] [LIMIT n]
-INSERT INTO 表 [(列,…)] VALUES (…,…) [, (…,…)…]
+INSERT INTO 表 [(列,…)] {VALUES (…,…) [, (…,…)…] | SELECT …}   -- SELECT 来源 0.7.9
 UPDATE 表 SET 列 = 表达式 [,…] [FROM 来源] [WHERE …]    -- FROM 来源 0.7.7 增强
 DELETE FROM 表 [USING 来源] [WHERE …]                   -- USING 来源 0.7.7 增强
 CREATE TABLE 表 (列 [,…])        DROP TABLE 表 [IF EXISTS]
@@ -110,6 +111,15 @@ EXPLAIN SELECT …                 -- 0.7.0：只报计划，不执行
   （SQLite 3.33 同款）与 `DELETE FROM 表 USING 来源 [WHERE …]`（Postgres 同款，命中即删）；
   来源可带 JOIN 链与派生表；WHERE 里「目标.列 = 来源.列」的等值条件自动走哈希连接，
   命中多个来源行时目标行只改一次（取第一个组合，与 SQLite 相同）
+- **INSERT … SELECT**（0.7.9，增强）：`INSERT INTO 表 [(列,…)] SELECT …`，来源可以是任意
+  SELECT（WHERE/JOIN/派生表/分组聚合/参数）。输出列**按位置**对应列清单（无列清单时按
+  「id + 字段们」），缺字段补空、可带显式 id、整批一条日志（原子）。列数不符报
+  `表 X 有 N 列，SELECT 给了 M 列`
+- **派生表列名列表**（0.7.9，增强）：`FROM (SELECT …) d(a, b)` / `JOIN (SELECT …) x(号, 总) ON …`，
+  按位置重命名派生表输出列；个数不符/重名都报错，普通表后面写列名列表也报错
+- **FROM 逗号多源**（0.7.9，增强）：`FROM a, b` 等价 `CROSS JOIN`，可与 JOIN 混写、可三层以上；
+  `FROM 人, 单 WHERE 人.id = 单.人id` 这类等值条件会自动搬进 ON 走**哈希连接**
+  （EXPLAIN 报「哈希等值」），不说等值关系时才是纯笛卡尔积
 - **CASE WHEN**（0.7.2，增强）：搜索形式 `CASE WHEN 条件 THEN 值 [WHEN …] [ELSE 值] END`，
   可用在 SELECT 输出列（建议带 `AS 别名`，不带时列名叫 `CASE`）、WHERE、HAVING、
   UPDATE SET、INSERT VALUES；无 ELSE 且全不命中给 `空`。不能与 GROUP BY / 聚合混用
@@ -305,7 +315,7 @@ CSV 按 RFC 4180（引号包裹、内部引号双写、字段内换行）；空�
 
 ```
 jishi tools/自检.jsh          # 环境自检 19/19（换机器先跑这个，见 运行手册.md）
-jishi tests/冒烟_test.jsh    # 469/469（22 API + SQL 聚合/DISTINCT/HAVING/JOIN（含别名·表.*·RIGHT·CROSS）/FROM 派生表/BETWEEN/EXPLAIN/CASE/UNION/CREATE INDEX/标量函数/子查询（含相关）/UPDATE·DELETE 带来源/ALTER/SAVEPOINT/只读并发/能打开/索引加速/早停/前N/直取/JIT 数值列/行按需物化 + 事务 + 排序快路 + 锁/持久层）
+jishi tests/冒烟_test.jsh    # 496/496（22 API + SQL 聚合/DISTINCT/HAVING/JOIN（含别名·表.*·RIGHT·CROSS）/FROM 派生表/BETWEEN/EXPLAIN/CASE/UNION/CREATE INDEX/标量函数/子查询（含相关）/UPDATE·DELETE 带来源/ALTER/SAVEPOINT/只读并发/能打开/索引加速/早停/前N/直取/JIT 数值列/行按需物化 + 事务 + 排序快路 + 锁/持久层）
 jishi tests/对拍_test.jsh    # 145/145（全部逐字一致，0 允许偏差；含只读/能打开 6 项）
 jishi tests/工具箱_test.jsh  # 40/40（CSV 编码/回环/备份恢复/迁移/数据库命令行/跨进程只读并发，CLI 级；需要 python）
 jishi tests/压力_test.jsh    # 10 万行压力测试（含改行日志重放的崩溃恢复校验）
@@ -331,6 +341,7 @@ SQL CREATE [UNIQUE] INDEX / DROP INDEX、SQL CASE WHEN、SQL UNION [ALL]、SQL W
 **SQL 标量函数**（COALESCE/IFNULL/NULLIF/LENGTH/UPPER/LOWER/ABS/ROUND/SUBSTR/REPLACE/TRIM）、
 **非相关子查询**（IN/EXISTS/标量）、**相关子查询**（WHERE，含半连接快路）、
 **FROM 子查询 / 派生表**、**UPDATE … FROM / DELETE … USING**、
+**INSERT … SELECT**、**派生表列名列表 / FROM 逗号多源**、
 **ALTER RENAME TO / RENAME COLUMN / DROP COLUMN**、
 **SQL BEGIN/COMMIT/ROLLBACK 与 SAVEPOINT**、
 WHERE 索引加速（等值/范围/IN/LIKE 前缀）、SQL 谓词编译、JOIN 右表下推、复合索引等值前缀、
