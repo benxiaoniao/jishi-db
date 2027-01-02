@@ -1434,6 +1434,95 @@
 检查("复合索引 或条件仍正确", 数据库.执行查询(库80, "SELECT COUNT(*) AS n FROM 索 WHERE 类 = 5 AND (值 = 1 OR 值 = 2)")[0]["n"], 2)
 数据库.关闭(库80)
 
+# ---- 0.8.1：相关子查询进 JOIN 内层 / 输出列 / HAVING、派生内层半连接、
+#              复合索引首列范围 + 元组有序表（P37）、选择性回退（P38）----
+令 库81 = 数据库.打开(":memory:")
+数据库.建表(库81, "人", ["名", "额"])
+数据库.建表(库81, "单", ["人id", "额"])
+数据库.建表(库81, "详", ["单id", "标"])
+数据库.批量插入(库81, "人", [{"名": "甲", "额": 10}, {"名": "乙", "额": 20}, {"名": "丙", "额": 30}])
+数据库.批量插入(库81, "单", [{"人id": 1, "额": 100}, {"人id": 1, "额": 200},
+                              {"人id": 2, "额": 50}, {"人id": 3, "额": 70}])
+数据库.批量插入(库81, "详", [{"单id": 1, "标": "贵"}, {"单id": 2, "标": "贵"},
+                              {"单id": 3, "标": "廉"}, {"单id": 4, "标": "贵"}])
+
+# 输出列里的相关子查询（0.8.1）
+检查("输出列相关 标量", [r["数"] 遍历 r 在 数据库.执行查询(库81,
+      "SELECT 名, (SELECT COUNT(*) FROM 单 WHERE 单.人id = 人.id) AS 数 FROM 人")], [2, 1, 1])
+检查("输出列相关 EXISTS", [r["有"] 遍历 r 在 数据库.执行查询(库81,
+      "SELECT 名, EXISTS (SELECT 1 FROM 单 WHERE 单.人id = 人.id AND 单.额 > 90) AS 有 FROM 人")],
+     [真, 假, 假])
+检查("输出列相关 IN", [r["大"] 遍历 r 在 数据库.执行查询(库81,
+      "SELECT 名, 人.id IN (SELECT 单.人id FROM 单 WHERE 单.额 > 90) AS 大 FROM 人")], [真, 假, 假])
+检查("输出列相关 算术混写", 数据库.执行查询(库81,
+      "SELECT 额 + (SELECT COUNT(*) FROM 单 WHERE 单.人id = 人.id) AS 合 FROM 人 WHERE 名 = '甲'")[0]["合"], 12)
+检查("输出列相关 与排序LIMIT", 长度(数据库.执行查询(库81,
+      "SELECT 名, (SELECT COUNT(*) FROM 单 WHERE 单.人id = 人.id) AS 数 FROM 人 ORDER BY 名 LIMIT 2")), 2)
+检查("输出列相关 与WHERE", [r["名"] 遍历 r 在 数据库.执行查询(库81,
+      "SELECT 名, (SELECT COUNT(*) FROM 单 WHERE 单.人id = 人.id) AS 数 FROM 人 WHERE 额 > 10")], ["乙", "丙"])
+
+# HAVING 里的相关子查询（0.8.1）
+检查("HAVING 相关", [r["人id"] 遍历 r 在 数据库.执行查询(库81,
+      "SELECT 人id, SUM(额) AS 总 FROM 单 GROUP BY 人id HAVING SUM(额) > 60")], [1, 3])
+检查("HAVING 子查询带LIMIT", [r["人id"] 遍历 r 在 数据库.执行查询(库81,
+      "SELECT 人id, COUNT(*) AS 数 FROM 单 GROUP BY 人id HAVING COUNT(*) >= (SELECT 2 FROM 单 WHERE 单.人id = 1 LIMIT 1)")], [1])
+检查("HAVING 子查询带聚合", [r["人id"] 遍历 r 在 数据库.执行查询(库81,
+      "SELECT 人id, SUM(额) AS 总 FROM 单 GROUP BY 人id HAVING SUM(额) > (SELECT AVG(额) FROM 单)")], [1])
+
+# 相关子查询的内层带 JOIN（0.8.1）
+检查("JOIN 内层相关", [r["名"] 遍历 r 在 数据库.执行查询(库81,
+      "SELECT 名 FROM 人 WHERE EXISTS (SELECT 1 FROM 单 JOIN 详 ON 详.单id = 单.id WHERE 单.人id = 人.id AND 详.标 = '贵')")],
+     ["甲", "丙"])
+检查("JOIN 内层相关 裸名", [r["名"] 遍历 r 在 数据库.执行查询(库81,
+      "SELECT 名 FROM 人 WHERE EXISTS (SELECT 1 FROM 单 JOIN 详 ON 详.单id = 单.id WHERE 单.人id = 人.id AND 标 = '廉')")],
+     ["乙"])
+检查("JOIN 内层相关 派生侧", [r["名"] 遍历 r 在 数据库.执行查询(库81,
+      "SELECT 名 FROM 人 WHERE EXISTS (SELECT 1 FROM 单 JOIN (SELECT 单id, 标 FROM 详) d ON d.单id = 单.id WHERE 单.人id = 人.id AND d.标 = '廉')")],
+     ["乙"])
+
+# 派生内层走半连接快路（0.8.1）
+检查("派生内层 半连接", [r["名"] 遍历 r 在 数据库.执行查询(库81,
+      "SELECT 名 FROM 人 WHERE EXISTS (SELECT 1 FROM (SELECT 人id, 额 FROM 单) d WHERE d.人id = 人.id AND d.额 > 90)")],
+     ["甲"])
+检查("派生内层 半连接 NOT", [r["名"] 遍历 r 在 数据库.执行查询(库81,
+      "SELECT 名 FROM 人 WHERE NOT EXISTS (SELECT 1 FROM (SELECT 人id, 额 FROM 单) d WHERE d.人id = 人.id AND d.额 > 90)")],
+     ["乙", "丙"])
+检查("派生内层 半连接 列名列表", [r["名"] 遍历 r 在 数据库.执行查询(库81,
+      "SELECT 名 FROM 人 WHERE EXISTS (SELECT 1 FROM (SELECT 人id, 额 FROM 单) d(谁, 钱) WHERE d.谁 = 人.id AND d.钱 > 60)")],
+     ["甲", "丙"])
+
+# 复合索引：首列范围（P37）+ 等值前缀 + 次列范围走元组有序表
+数据库.建表(库81, "索81", ["类", "小类", "值"])
+令 索行81 = []
+遍历 i 在 范围(2000)：
+    索行81.追加({"类": i % 10, "小类": i % 497, "值": i // 10})
+索行81.追加({"类": 5, "小类": 空, "值": 空})
+数据库.批量插入(库81, "索81", 索行81)
+数据库.执行(库81, "CREATE INDEX 复81 ON 索81 (类, 值)")
+数据库.执行(库81, "CREATE INDEX 小81 ON 索81 (小类)")
+检查("复合索引 首列范围 结果与全表扫一致",
+     [r["id"] 遍历 r 在 数据库.执行查询(库81, "SELECT id FROM 索81 WHERE 小类 > 490")],
+     [r["id"] 遍历 r 在 数据库.执行查询(库81, "SELECT id FROM 索81 WHERE 小类 + 0 > 490")])
+检查("复合索引 首列范围 走索引", 数据库.执行查询(库81,
+      "EXPLAIN SELECT id FROM 索81 WHERE 小类 > 490")[0]["访问"], "索引候选")
+检查("复合索引 等值前缀+次列范围 结果一致",
+     [r["id"] 遍历 r 在 数据库.执行查询(库81, "SELECT id FROM 索81 WHERE 类 = 5 AND 值 > 190")],
+     [r["id"] 遍历 r 在 数据库.执行查询(库81, "SELECT id FROM 索81 WHERE 类 + 0 = 5 AND 值 + 0 > 190")])
+检查("复合索引 等值前缀+次列范围 走索引", 数据库.执行查询(库81,
+      "EXPLAIN SELECT id FROM 索81 WHERE 类 = 5 AND 值 > 190")[0]["访问"], "索引候选")
+检查("复合索引 空值行不丢（等值）", 数据库.执行查询(库81,
+      "SELECT COUNT(*) AS n FROM 索81 WHERE 类 = 5")[0]["n"], 201)
+检查("复合索引 空值行不算范围", 数据库.执行查询(库81,
+      "SELECT COUNT(*) AS n FROM 索81 WHERE 类 = 5 AND 值 >= 0")[0]["n"], 200)
+# P38：选择率太低（候选超过 1/16）时回退全表扫，EXPLAIN 说明里点出来
+检查("选择性回退 访问", 数据库.执行查询(库81,
+      "EXPLAIN SELECT id FROM 索81 WHERE 类 = 5")[0]["访问"], "全表扫")
+检查("选择性回退 说明", 数据库.执行查询(库81,
+      "EXPLAIN SELECT id FROM 索81 WHERE 类 = 5")[0]["说明"], "索引选择率太低（候选超过总行数 1/16），改走全表扫")
+检查("选择性回退 结果仍对", 数据库.执行查询(库81,
+      "SELECT COUNT(*) AS n FROM 索81 WHERE 类 = 5")[0]["n"], 201)
+数据库.关闭(库81)
+
 令 出目录 = 路径.临时目录("jsdb冒烟结果")
 json.写文件(路径.连接(出目录, "冒烟.json"), 结果们, 缩进 = 2)
 令 通过数 = 0
