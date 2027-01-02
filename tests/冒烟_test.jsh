@@ -1712,6 +1712,62 @@
      "SELECT 名 FROM 账 UNION ALL SELECT 名 FROM 账 LIMIT 2")], ["丙", "甲"])
 数据库.关闭(库u)
 
+# ---- 0.8.6：SQL UPDATE/DELETE 走 JIT + 写回对齐（P46）----
+令 库86 = 数据库.打开(":memory:")
+数据库.建表(库86, "账", ["名", "额", "旗"])
+令 账行86 = []
+遍历 i 在 范围(1000)：
+    账行86.追加({"名": "行" + 文本(i), "额": i, "旗": i % 4})
+数据库.批量插入(库86, "账", 账行86)
+
+检查("SQL UPDATE 多条件 行数", 数据库.执行(库86, "UPDATE 账 SET 旗 = 9 WHERE 额 >= 996 AND 旗 < 9"), 4)
+检查("SQL UPDATE 多条件 查回", 数据库.条数(库86, "账", {"旗": 9}), 4)
+检查("SQL UPDATE 单条件 JIT", 数据库.执行(库86, "UPDATE 账 SET 旗 = 7 WHERE 额 > 990"), 9)
+检查("SQL UPDATE 单条件 查回", 数据库.条数(库86, "账", {"旗": 7}), 9)
+检查("SQL UPDATE 表达式 SET", 数据库.执行(库86, "UPDATE 账 SET 旗 = 旗 + 1 WHERE 额 = 5"), 1)
+检查("SQL UPDATE 表达式 结果", 数据库.查询(库86, "账", {"额": 5})[0]["旗"], 2)
+检查("SQL DELETE 多条件 行数", 数据库.执行(库86, "DELETE FROM 账 WHERE 额 > 996 AND 旗 >= 7"), 3)
+检查("SQL DELETE 后条数", 数据库.条数(库86, "账"), 997)
+数据库.建索引(库86, "账", ["额"])
+检查("SQL UPDATE 有索引改索引列", 数据库.执行(库86, "UPDATE 账 SET 额 = 0 WHERE 额 BETWEEN 1 AND 3"), 3)
+检查("SQL DELETE 有索引", 数据库.执行(库86, "DELETE FROM 账 WHERE 额 = 0"), 4)
+检查("SQL 写后条数", 数据库.条数(库86, "账"), 993)
+
+# ---- 0.8.6：IN 哈希集（P47）----
+检查("IN 常量列表", 数据库.执行查询(库86, "SELECT COUNT(*) FROM 账 WHERE 额 IN (10, 11, 12)")[0]["COUNT(*)"], 3)
+检查("IN 子查询", 数据库.执行查询(库86, "SELECT COUNT(*) FROM 账 WHERE 额 IN (SELECT 额 FROM 账 WHERE 额 < 5)")[0]["COUNT(*)"], 1)
+检查("NOT IN", 数据库.执行查询(库86, "SELECT COUNT(*) FROM 账 WHERE 额 NOT IN (SELECT 额 FROM 账 WHERE 额 < 5)")[0]["COUNT(*)"], 992)
+检查("IN 数值语义 整数小数混", 数据库.执行查询(库86, "SELECT COUNT(*) FROM 账 WHERE 额 IN (2.0, 5)")[0]["COUNT(*)"], 1)
+检查("IN 走索引", 数据库.执行查询(库86, "SELECT COUNT(*) FROM 账 WHERE 额 IN (7, 8)")[0]["COUNT(*)"], 2)
+数据库.建表(库86, "含空", ["甲"])
+数据库.批量插入(库86, "含空", [{"甲": 1}, {"甲": 空}, {"甲": 3}])
+检查("IN 含空列", 数据库.执行查询(库86, "SELECT COUNT(*) FROM 含空 WHERE 甲 IN (1, 3)")[0]["COUNT(*)"], 2)
+检查("IN 成员含空", 数据库.执行查询(库86, "SELECT COUNT(*) FROM 含空 WHERE 甲 IN (1, NULL)")[0]["COUNT(*)"], 1)
+检查("NOT IN 含空列", 数据库.执行查询(库86, "SELECT COUNT(*) FROM 含空 WHERE 甲 NOT IN (1)")[0]["COUNT(*)"], 1)
+
+# ---- 0.8.6：ORDER BY 序号写法 ----
+数据库.建表(库86, "序测", ["甲", "乙"])
+数据库.批量插入(库86, "序测", [{"甲": 3, "乙": "c"}, {"甲": 1, "乙": "a"}, {"甲": 2, "乙": "b"}])
+检查("ORDER BY 1", [r["甲"] 遍历 r 在 数据库.执行查询(库86, "SELECT 甲, 乙 FROM 序测 ORDER BY 1")], [1, 2, 3])
+检查("ORDER BY 2 DESC", [r["乙"] 遍历 r 在 数据库.执行查询(库86, "SELECT 甲, 乙 FROM 序测 ORDER BY 2 DESC")], ["c", "b", "a"])
+检查("ORDER BY 2 DESC LIMIT 2", [r["甲"] 遍历 r 在 数据库.执行查询(库86,
+     "SELECT 甲, 乙 FROM 序测 ORDER BY 2 DESC LIMIT 2")], [3, 2])
+检查("ORDER BY 1, 2", [r["甲"] 遍历 r 在 数据库.执行查询(库86, "SELECT 甲, 乙 FROM 序测 ORDER BY 1, 2 DESC")], [1, 2, 3])
+检查("ORDER BY 序号 聚合", [r["乙"] 遍历 r 在 数据库.执行查询(库86,
+     "SELECT 乙, SUM(甲) FROM 序测 GROUP BY 乙 ORDER BY 2 DESC")], ["c", "b", "a"])
+检查("ORDER BY 序号 UNION", [r["甲"] 遍历 r 在 数据库.执行查询(库86,
+     "SELECT 甲 FROM 序测 UNION SELECT 甲 FROM 序测 ORDER BY 1 DESC")], [3, 2, 1])
+检查抛错("ORDER BY 序号超范围", 函数()：数据库.执行查询(库86, "SELECT 甲 FROM 序测 ORDER BY 5"),
+          "运行期错误", "数据库操作失败：ORDER BY 序号超出范围（这里只有 1 个输出列）")
+检查抛错("ORDER BY 序号指表达式", 函数()：数据库.执行查询(库86, "SELECT 甲 * 2 FROM 序测 ORDER BY 1"),
+          "运行期错误", "数据库操作失败：ORDER BY 1 指向的是表达式列，请直接写列名或输出别名")
+
+# ---- 0.8.6：行值 IN 走编译快路 + 数值语义 ----
+检查("行值 IN 整数小数混", 长度(数据库.执行查询(库86, "SELECT 甲 FROM 序测 WHERE (乙, 甲) IN (('a', 1.0))")), 1)
+检查("行值 IN 子查询", 长度(数据库.执行查询(库86,
+     "SELECT 甲 FROM 序测 WHERE (甲, 乙) IN (SELECT 甲, 乙 FROM 序测 WHERE 甲 > 2)")), 1)
+数据库.关闭(库86)
+
 令 出目录 = 路径.临时目录("jsdb冒烟结果")
 json.写文件(路径.连接(出目录, "冒烟.json"), 结果们, 缩进 = 2)
 令 通过数 = 0

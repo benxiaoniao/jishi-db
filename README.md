@@ -4,11 +4,11 @@
 对外 API 与内置模块**同名、同参、同报错**——换一行导入即可切换：
 
 ```jishi
-导入 基石数据库 从 本地包 为 数据库     # 本引擎（0.8.5）
+导入 基石数据库 从 本地包 为 数据库     # 本引擎（0.8.6）
 # 导入 数据库                          # 内置模块（0.4.2 起 = 本项目 0.7.8 的内置版）
 ```
 
-当前版本 **0.8.5**，建议基石语言 **0.4.2**（最低 **0.4.1**：降序原生排序、
+当前版本 **0.8.6**，建议基石语言 **0.4.2**（最低 **0.4.1**：降序原生排序、
 JIT 浮点/下标扫描都是 0.4.1 落地的；只读并发与 `能打开` 的基准在 0.4.2 的内置里，
 `包.json` 已声明 `基石版本: ">=0.4.1"`）。
 0.4.2 又装回 `%LOCALAPPDATA%\Programs\jishi\bin\jishi.exe`（0.4.1 曾装到
@@ -18,7 +18,7 @@ JIT 浮点/下标扫描都是 0.4.1 落地的；只读并发与 `能打开` 的�
 仍按惰性探测自动启用。
 
 > **兼容基线说明**：jishi 0.4.2 的内置 `数据库` 模块就是本项目 **0.7.8** 的内置版
-> （0.7.9 / 0.8.0 / 0.8.1 / 0.8.2 / 0.8.3 / 0.8.4 / 0.8.5 的 SQL 增强项内置没有，属「超出内置」的增强，靠冒烟断言）
+> （0.7.9 / 0.8.0 / 0.8.1 / 0.8.2 / 0.8.3 / 0.8.4 / 0.8.5 / 0.8.6 的 SQL 增强项内置没有，属「超出内置」的增强，靠冒烟断言）
 > （0.4.0 时是 0.7.0、0.4.1 时是 0.7.7）。所以「与内置对拍」= 与同一份引擎的上一版
 > 逐字回归：**145/145 逐字一致、0 允许偏差**（其中 6 项是 0.7.8 的只读/能打开，
 > 内置 0.4.2 也支持了）。真 SQLite（C 内核 3.50.4）作为远期性能标杆，
@@ -134,6 +134,8 @@ EXPLAIN SELECT …                 -- 0.7.0：只报计划，不执行
   （否则 `SELECTs to the left and right of UNION do not have the same number of result columns`）；
   输出列名取左侧 SELECT，`UNION` 去重（保首现序）、`UNION ALL` 直接拼接；
   外层 `ORDER BY` / `LIMIT` / `OFFSET` 作用于整条复合结果（0.8.5 按 SQLite 修正）
+- **`ORDER BY` 序号**（0.8.6，增强）：`ORDER BY 1` / `ORDER BY 2 DESC`，可与 `LIMIT` 组合，
+  单表·JOIN·聚合输出·复合查询都支持；序号越界或指向表达式输出列时给明确报错
 - **SQL 标量函数**（0.7.5，增强）：`COALESCE` / `IFNULL` / `NULLIF` / `LENGTH` /
   `UPPER` / `LOWER` / `ABS` / `ROUND(x[,位])` / `SUBSTR(串,起[,长])` / `REPLACE` / `TRIM`，
   可用于 SELECT 输出列（建议 `AS 别名`，不带时列名按原文如 `UPPER(名)`）、WHERE、HAVING、
@@ -330,7 +332,7 @@ CSV 按 RFC 4180（引号包裹、内部引号双写、字段内换行）；空�
 
 ```
 jishi tools/自检.jsh          # 环境自检 19/19（换机器先跑这个，见 运行手册.md）
-jishi tests/冒烟_test.jsh    # 635/635（22 API + SQL 聚合/DISTINCT/GROUP_CONCAT/TOTAL/HAVING/JOIN（含别名·表.*·RIGHT·CROSS）/FROM 派生表/`||`·CAST/BETWEEN/EXPLAIN/CASE/UNION/CREATE INDEX/标量函数/子查询（含相关·多层·派生内层·行值 (a,b) IN）/UPDATE·DELETE 带来源/ALTER/SAVEPOINT/只读并发/能打开/索引加速/早停/前N/直取/JIT 数值列（单列·多条件预筛）/汇总多列分组/行按需物化 + 事务 + 排序快路 + 锁/持久层）
+jishi tests/冒烟_test.jsh    # 664/664（22 API + SQL 聚合/DISTINCT/GROUP_CONCAT/TOTAL/HAVING/JOIN（含别名·表.*·RIGHT·CROSS）/FROM 派生表/`||`·CAST/BETWEEN/EXPLAIN/CASE/UNION/CREATE INDEX/标量函数/子查询（含相关·多层·派生内层·行值 (a,b) IN）/UPDATE·DELETE 带来源/ALTER/SAVEPOINT/只读并发/能打开/索引加速/早停/前N/直取/JIT 数值列（单列·多条件预筛）/汇总多列分组/IN·行值 IN 哈希集/ORDER BY 序号/行按需物化 + 事务 + 排序快路 + 锁/持久层）
 jishi tests/对拍_test.jsh    # 145/145（全部逐字一致，0 允许偏差；含只读/能打开 6 项）
 jishi tests/工具箱_test.jsh  # 40/40（CSV 编码/回环/备份恢复/迁移/数据库命令行/跨进程只读并发，CLI 级；需要 python）
 jishi tests/压力_test.jsh    # 10 万行压力测试（含改行日志重放的崩溃恢复校验）
