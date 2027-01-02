@@ -1338,6 +1338,102 @@
           "运行期错误", "数据库操作失败：ambiguous column name: id")
 数据库.关闭(库79)
 
+# ---- 0.8.0：SQL 表达式补全（`||` / CAST）、聚合补全（GROUP_CONCAT / TOTAL）、
+#              多层相关嵌套、派生表内层相关、复合索引前缀 + 后列范围 ----
+令 库80 = 数据库.打开(":memory:")
+数据库.建表(库80, "人", ["名", "额", "城"])
+数据库.建表(库80, "单", ["人id", "额"])
+数据库.建表(库80, "详", ["单id", "标"])
+数据库.批量插入(库80, "人", [{"名": "甲", "额": 10, "城": "北京"},
+                              {"名": "乙", "额": 20, "城": "上海"},
+                              {"名": "丙", "额": 30, "城": "北京"},
+                              {"名": "丁", "额": 空, "城": 空}])
+数据库.批量插入(库80, "单", [{"人id": 1, "额": 100}, {"人id": 1, "额": 200},
+                              {"人id": 2, "额": 50}, {"人id": 3, "额": 70}])
+数据库.批量插入(库80, "详", [{"单id": 1, "标": "贵"}, {"单id": 2, "标": "贵"},
+                              {"单id": 3, "标": "廉"}, {"单id": 4, "标": "贵"}])
+
+# `||` 文本拼接（SQLite 同款：任一侧空 → 空；数字按文本形态）
+检查("拼接 文本", 数据库.执行查询(库80, "SELECT 名 || '@' || 城 AS 标签 FROM 人 WHERE 名 = '甲'")[0]["标签"], "甲@北京")
+检查("拼接 数字", 数据库.执行查询(库80, "SELECT 名 || 额 AS 混 FROM 人 WHERE 名 = '乙'")[0]["混"], "乙20")
+检查("拼接 空参与", 数据库.执行查询(库80, "SELECT 名 || 城 AS 混 FROM 人 WHERE 名 = '丁'")[0]["混"], 空)
+检查("拼接 小数形态", 数据库.执行查询(库80, "SELECT 1.5 || 'x' AS v FROM 人 WHERE 名 = '甲'")[0]["v"], "1.5x")
+检查("拼接 与算术优先级", 数据库.执行查询(库80, "SELECT 额 + 1 || 'x' AS v FROM 人 WHERE 名 = '甲'")[0]["v"], "11x")
+检查("拼接 走条件", [r["名"] 遍历 r 在 数据库.执行查询(库80, "SELECT 名 FROM 人 WHERE 名 || 城 = '丙北京'")], ["丙"])
+检查("拼接 输出键", 数据库.执行查询(库80, "SELECT 名 || 城 FROM 人 WHERE 名 = '甲'")[0].键(), ["名||城"])
+
+# CAST(表达式 AS 类型)
+检查("CAST 转文本", 数据库.执行查询(库80, "SELECT CAST(额 AS TEXT) AS t FROM 人 WHERE 名 = '甲'")[0]["t"], "10")
+检查("CAST 文本转整数", 数据库.执行查询(库80, "SELECT CAST('42' AS INTEGER) + 1 AS n FROM 人 WHERE 名 = '甲'")[0]["n"], 43)
+检查("CAST 文本转小数", 数据库.执行查询(库80, "SELECT CAST('1.5' AS REAL) AS x FROM 人 WHERE 名 = '甲'")[0]["x"], 1.5)
+检查("CAST 小数截断", 数据库.执行查询(库80, "SELECT CAST(2.9 AS INTEGER) AS x FROM 人 WHERE 名 = '甲'")[0]["x"], 2)
+检查("CAST 空", 数据库.执行查询(库80, "SELECT CAST(额 AS TEXT) AS t FROM 人 WHERE 名 = '丁'")[0]["t"], 空)
+检查("CAST 长度修饰", 数据库.执行查询(库80, "SELECT CAST('abc' AS VARCHAR(10)) AS t FROM 人 WHERE 名 = '甲'")[0]["t"], "abc")
+检查("CAST 走条件", [r["名"] 遍历 r 在 数据库.执行查询(库80, "SELECT 名 FROM 人 WHERE CAST(额 AS TEXT) = '20'")], ["乙"])
+检查("CAST 输出键", 数据库.执行查询(库80, "SELECT CAST(额 AS INTEGER) FROM 人 WHERE 名 = '甲'")[0].键(), ["CAST(额 AS INTEGER)"])
+检查抛错("CAST 不支持的类型", 函数()：数据库.执行查询(库80, "SELECT CAST(额 AS 日期) FROM 人"),
+          "运行期错误", "数据库操作失败：SQL 语法错：CAST 后面不支持的类型名「日期」")
+
+# 表达式输出列（列名后面跟算子的形态，0.8.0 起也允许做输出列）
+检查("表达式列 算术", 数据库.执行查询(库80, "SELECT 额 * 2 AS 双 FROM 人 WHERE 名 = '丙'")[0]["双"], 60)
+# 回归：带 LIMIT 的表达式列曾把 空 当列名去校验（0.8.0 修）
+检查("表达式列 带LIMIT", 数据库.执行查询(库80, "SELECT UPPER(名) AS 大 FROM 人 LIMIT 1")[0]["大"], "甲")
+
+# GROUP_CONCAT / TOTAL（SQLite 同款，0.8.0 增强）
+检查("GROUP_CONCAT 默认分隔", 数据库.执行查询(库80, "SELECT GROUP_CONCAT(名) AS 串 FROM 人")[0]["串"], "甲,乙,丙,丁")
+检查("GROUP_CONCAT 自定义分隔", 数据库.执行查询(库80, "SELECT GROUP_CONCAT(名, '|') AS 串 FROM 人")[0]["串"], "甲|乙|丙|丁")
+检查("GROUP_CONCAT 分组", [r["串"] 遍历 r 在 数据库.执行查询(库80, "SELECT 城, GROUP_CONCAT(名, '-') AS 串 FROM 人 GROUP BY 城") 如果 r["城"] == "北京"], ["甲-丙"])
+检查("GROUP_CONCAT 去重", 数据库.执行查询(库80, "SELECT GROUP_CONCAT(DISTINCT 城) AS 串 FROM 人")[0]["串"], "北京,上海")
+检查("GROUP_CONCAT 空组", 数据库.执行查询(库80, "SELECT GROUP_CONCAT(名) AS 串 FROM 人 WHERE 名 = '无'")[0]["串"], 空)
+检查("GROUP_CONCAT 跳空值", 数据库.执行查询(库80, "SELECT GROUP_CONCAT(额) AS 串 FROM 人")[0]["串"], "10,20,30")
+检查("GROUP_CONCAT 输出键", 数据库.执行查询(库80, "SELECT GROUP_CONCAT(名, ';') FROM 人")[0].键(), ["GROUP_CONCAT(名, ';')"])
+检查("TOTAL 求和", 数据库.执行查询(库80, "SELECT TOTAL(额) AS 总 FROM 人")[0]["总"], 60.0)
+检查("TOTAL 空组给0", 数据库.执行查询(库80, "SELECT TOTAL(额) AS 总 FROM 人 WHERE 名 = '无'")[0]["总"], 0.0)
+检查("SUM 空组给空", 数据库.执行查询(库80, "SELECT SUM(额) AS 总 FROM 人 WHERE 名 = '无'")[0]["总"], 空)
+检查("TOTAL 进 HAVING", 长度(数据库.执行查询(库80,
+      "SELECT 城, TOTAL(额) AS 总 FROM 人 GROUP BY 城 HAVING TOTAL(额) > 20")), 1)
+
+# 多层相关嵌套（0.8.0：子查询里的子查询也能引用最外层，限定名）
+检查("多层相关 EXISTS", [r["名"] 遍历 r 在 数据库.执行查询(库80,
+      "SELECT 名 FROM 人 WHERE EXISTS (SELECT 1 FROM 单 WHERE 单.人id = 人.id AND 单.额 > 90 AND EXISTS (SELECT 1 FROM 详 WHERE 详.单id = 单.id AND 详.标 = '贵'))")], ["甲"])
+检查("多层相关 NOT EXISTS", [r["名"] 遍历 r 在 数据库.执行查询(库80,
+      "SELECT 名 FROM 人 WHERE NOT EXISTS (SELECT 1 FROM 单 WHERE 单.人id = 人.id AND EXISTS (SELECT 1 FROM 详 WHERE 详.单id = 单.id AND 详.标 = '廉'))")], ["甲", "丙", "丁"])
+检查("多层相关 标量", [r["名"] 遍历 r 在 数据库.执行查询(库80,
+      "SELECT 名 FROM 人 WHERE (SELECT COUNT(*) FROM 单 WHERE 单.人id = 人.id AND EXISTS (SELECT 1 FROM 详 WHERE 详.单id = 单.id AND 详.标 = '贵')) > 1")], ["甲"])
+# 深层裸名不能错绑最外层（应归中间层自己的相关处理：单.额 里没有 20 → 空结果）
+检查("多层相关 深层裸名不错绑", 长度(数据库.执行查询(库80,
+      "SELECT 名 FROM 人 WHERE EXISTS (SELECT 1 FROM 单 WHERE 单.人id = 人.id AND EXISTS (SELECT 1 FROM 详 WHERE 详.单id = 单.id AND 额 = 20))")), 0)
+检查("多层相关 深层限定中间层", 长度(数据库.执行查询(库80,
+      "SELECT 名 FROM 人 WHERE EXISTS (SELECT 1 FROM 单 WHERE 单.人id = 人.id AND EXISTS (SELECT 1 FROM 详 WHERE 详.单id = 单.id AND 单.额 = 200))")), 1)
+
+# 派生表当内层（0.8.0：内层 FROM (SELECT …) 也能绑定外层列）
+检查("派生内层 相关", [r["名"] 遍历 r 在 数据库.执行查询(库80,
+      "SELECT 名 FROM 人 WHERE EXISTS (SELECT 1 FROM (SELECT 人id, 额 FROM 单) d WHERE d.人id = 人.id AND d.额 > 90)")], ["甲"])
+检查("派生内层 裸名", [r["名"] 遍历 r 在 数据库.执行查询(库80,
+      "SELECT 名 FROM 人 WHERE EXISTS (SELECT 1 FROM (SELECT 人id, 额 FROM 单) d WHERE 人id = 人.id AND 额 > 90)")], ["甲"])
+检查("派生内层 列名列表", [r["名"] 遍历 r 在 数据库.执行查询(库80,
+      "SELECT 名 FROM 人 WHERE EXISTS (SELECT 1 FROM (SELECT 人id, 额 FROM 单) d(谁, 钱) WHERE d.谁 = 人.id AND d.钱 > 190)")], ["甲"])
+检查("派生内层 IN", [r["名"] 遍历 r 在 数据库.执行查询(库80,
+      "SELECT 名 FROM 人 WHERE id IN (SELECT d.人id FROM (SELECT 人id FROM 单 WHERE 额 > 90) d WHERE d.人id = 人.id)")], ["甲"])
+
+# 复合索引：等值前缀 + 后一列范围 / 多索引择优 / 不可索引谓词不再整条全表扫
+数据库.建表(库80, "索", ["类", "值"])
+令 索行们 = []
+遍历 i 在 范围(100)：
+    索行们.追加({"类": i % 10, "值": i // 10})
+索行们.追加({"类": 0, "值": 空})
+数据库.批量插入(库80, "索", 索行们)
+数据库.建索引(库80, "索", ["类"])
+数据库.执行(库80, "CREATE INDEX 复索引 ON 索 (类, 值)")
+检查("复合索引 前缀+范围 行数", 数据库.执行查询(库80, "SELECT COUNT(*) AS n FROM 索 WHERE 类 = 5 AND 值 > 5")[0]["n"], 4)
+检查("复合索引 前缀+范围 结果", [r["值"] 遍历 r 在 数据库.执行查询(库80, "SELECT 值 FROM 索 WHERE 类 = 5 AND 值 > 7 ORDER BY 值")], [8, 9])
+检查("复合索引 前缀+范围 边界", 数据库.执行查询(库80, "SELECT COUNT(*) AS n FROM 索 WHERE 类 = 0 AND 值 <= 1")[0]["n"], 2)
+检查("复合索引 走索引", 数据库.执行查询(库80, "EXPLAIN SELECT * FROM 索 WHERE 类 = 5 AND 值 > 5")[0]["访问"], "索引候选")
+检查("复合索引 不等值仍走索引", 数据库.执行查询(库80, "SELECT COUNT(*) AS n FROM 索 WHERE 类 = 5 AND 值 != -1")[0]["n"], 10)
+检查("复合索引 不等值结果对", 数据库.执行查询(库80, "SELECT COUNT(*) AS n FROM 索 WHERE 类 = 5 AND 值 != 9")[0]["n"], 9)
+检查("复合索引 或条件仍正确", 数据库.执行查询(库80, "SELECT COUNT(*) AS n FROM 索 WHERE 类 = 5 AND (值 = 1 OR 值 = 2)")[0]["n"], 2)
+数据库.关闭(库80)
+
 令 出目录 = 路径.临时目录("jsdb冒烟结果")
 json.写文件(路径.连接(出目录, "冒烟.json"), 结果们, 缩进 = 2)
 令 通过数 = 0
